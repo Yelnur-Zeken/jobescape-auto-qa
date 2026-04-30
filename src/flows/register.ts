@@ -45,13 +45,13 @@ export async function registerAndPayThroughFunnel(
   const password = opts.password ?? DEFAULT_PASSWORD;
 
   const paywall: Paywall = opts.paywall ?? "solidgate";
-  // For paypal: do NOT set paywall flag at entry. Per Yelnur's instruction
-  // (2026-04-30), the flag is added at the selling page URL after walking
-  // through email/name/scratch/claim. Funnel payment itself still uses the
-  // Solidgate iframe (4242 card works); paywall=paypal flags the USER as
-  // a "PayPal channel" cohort — that affects the UPSELL mechanic
-  // downstream (double_confirmation instead of one_click).
-  const entryUrl = paywall === "paypal" ? SELLING_PAGE_URL("solidgate").replace("?paywall=solidgate", "") : SELLING_PAGE_URL(paywall);
+  // PayPal upsells (u15.1.x family) are determined by the *version*, not by
+  // a paywall URL flag. The double_confirmation mechanic lives in the upsell
+  // page's own UI — funnel walks the same way via Solidgate. So
+  // --paywall paypal is functionally an alias for solidgate at the funnel
+  // step; the actual "PayPal-ness" surfaces later via UPSELL_META[version].
+  const funnelPaywall: Paywall = paywall === "paypal" ? "solidgate" : paywall;
+  const entryUrl = SELLING_PAGE_URL(funnelPaywall);
   assertHostAllowed(entryUrl);
 
   log(`navigate ${entryUrl}`);
@@ -131,20 +131,6 @@ export async function registerAndPayThroughFunnel(
   // click Try again whenever the error page appears.
   log("wait for selling page");
   await waitForSellingPageWithRecovery(page, log, 120_000);
-
-  // Step 5a: for paypal cohort, append &paywall=paypal to the current
-  // selling-page URL and reload. This is what the manual QAers do —
-  // marks the user as PayPal-channel without changing how the funnel
-  // checkout itself behaves (Solidgate iframe still serves 4242).
-  if (paywall === "paypal") {
-    const u = new URL(page.url());
-    if (u.searchParams.get("paywall") !== "paypal") {
-      u.searchParams.set("paywall", "paypal");
-      log(`append &paywall=paypal to selling-page URL`);
-      await page.goto(u.toString(), { waitUntil: "domcontentloaded", timeout: 60_000 });
-      await waitForSellingPageWithRecovery(page, log, 60_000);
-    }
-  }
 
   // Step 6a: pick the subscription plan tile if not the default 4-week.
   // Selling page has 3 plan buttons matching "1-week plan" / "4-week plan" /
