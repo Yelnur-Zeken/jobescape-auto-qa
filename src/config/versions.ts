@@ -13,11 +13,17 @@ export const UPSELL_VERSIONS = [
   "u15.4.2",
   "u15.4.3",
   "u15.4.5",
+  "u1.1.3_claude",
 ] as const;
 
 export type UpsellVersion = (typeof UPSELL_VERSIONS)[number];
 
-export type PurchaseMechanic = "one_click" | "double_confirmation" | "two_click" | "unknown";
+export type PurchaseMechanic =
+  | "one_click"
+  | "double_confirmation"
+  | "scroll_gated_one_click"
+  | "two_click"
+  | "unknown";
 export type Channel = "solidgate" | "paypal" | "primer";
 
 export interface PriceTier {
@@ -130,6 +136,15 @@ export const UPSELL_META: Record<UpsellVersion, UpsellMeta> = {
   // available on both Solidgate and Primer channels.
   "u15.4.3": { version: "u15.4.3", offer: "TBD (3-page A/B test)", mechanic: "one_click", channels: ["solidgate", "primer"], pages: 1, price: { full: 0, default: 0 } },
   "u15.4.5": { version: "u15.4.5", offer: "TBD", mechanic: "unknown", channels: ["solidgate"], pages: 1, price: { full: 0, default: 0 } },
+  "u1.1.3_claude": {
+    version: "u1.1.3_claude",
+    offer: "The Complete Claude Bundle for 2026 (2-page, PayPal A/B test)",
+    mechanic: "scroll_gated_one_click",
+    channels: ["paypal"],
+    pages: 2,
+    price: { full: 139.99, default: 69.99, chase: 55.99 },
+    secondPagePrice: { full: 89.99, default: 29.99, chase: 19.99 },
+  },
 };
 
 export const UPSELL_OVERRIDE_URL = (version: UpsellVersion) =>
