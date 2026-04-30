@@ -88,7 +88,12 @@ export const UPSELL_OVERRIDE_URL = (version: UpsellVersion) =>
 export const UPSELL_OVERRIDE_URL_DECLINE = (version: UpsellVersion) =>
   `https://stage.jobescape.me/additional_offer?upsell_version=${version}&paywall=solidgate`;
 
-// Force the Solidgate paywall channel through the funnel — without this,
-// the funnel A/B-routes between Solidgate / Primer / PayPal based on UA and
-// deviceId, which yields non-deterministic flows our walker can't drive.
-export const SELLING_PAGE_URL = "https://funnels.jobescape.me/chat-v3/email?paywall=solidgate";
+// Force a specific paywall channel through the funnel via the `?paywall=X`
+// URL flag — without this, the funnel A/B-routes based on UA and deviceId
+// and we get non-deterministic flows. Supported values:
+//   solidgate — default, full automation
+//   paypal    — needs sandbox login flow + double_confirmation walker
+//   primer    — needs Primer-specific iframe handling
+export type Paywall = "solidgate" | "paypal" | "primer";
+export const SELLING_PAGE_URL = (paywall: Paywall = "solidgate") =>
+  `https://funnels.jobescape.me/chat-v3/email?paywall=${paywall}`;

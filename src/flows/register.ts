@@ -1,7 +1,7 @@
 import type { BrowserContext, Page } from "playwright";
 import { syntheticEmail } from "../lib/email.js";
 import { assertHostAllowed } from "../lib/safety.js";
-import { SELLING_PAGE_URL } from "../config/versions.js";
+import { SELLING_PAGE_URL, type Paywall } from "../config/versions.js";
 import { STRIPE_CARDS } from "../config/checklist.js";
 
 export interface RegisterResult {
@@ -17,6 +17,7 @@ interface RegisterOptions {
   email?: string;
   fullName?: string;
   password?: string;
+  paywall?: Paywall;     // solidgate (default) | paypal | primer
   log?: (line: string) => void;
 }
 
@@ -40,12 +41,14 @@ export async function registerAndPayThroughFunnel(
   const fullName = opts.fullName ?? DEFAULT_FULL_NAME;
   const password = opts.password ?? DEFAULT_PASSWORD;
 
-  assertHostAllowed(SELLING_PAGE_URL);
+  const paywall: Paywall = opts.paywall ?? "solidgate";
+  const sellingUrl = SELLING_PAGE_URL(paywall);
+  assertHostAllowed(sellingUrl);
 
-  log(`navigate ${SELLING_PAGE_URL}`);
+  log(`navigate ${sellingUrl}`);
   // The funnel pulls a lot of marketing assets — full "load" event can exceed 30s.
   // We rely on explicit selectors below to know when the page is interactive.
-  await page.goto(SELLING_PAGE_URL, { waitUntil: "domcontentloaded", timeout: 60_000 });
+  await page.goto(sellingUrl, { waitUntil: "domcontentloaded", timeout: 60_000 });
 
   // Step 1: email — wait for hydration before reading the DOM
   const emailSel = 'input[placeholder*="email" i], input[type="email"]';

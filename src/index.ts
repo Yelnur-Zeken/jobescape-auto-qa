@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { config as loadEnv } from "dotenv";
 import { chromium } from "playwright";
-import { UPSELL_VERSIONS, type UpsellVersion } from "./config/versions.js";
+import { UPSELL_VERSIONS, type Paywall, type UpsellVersion } from "./config/versions.js";
 import { registerAndPayThroughFunnel } from "./flows/register.js";
 import { runCheckUiScenario } from "./flows/upsell.js";
 import {
@@ -21,9 +21,12 @@ interface CliArgs {
   version: UpsellVersion;
   variant: "standard" | "chase";
   scenario: ScenarioName;
+  paywall: Paywall;
   headed: boolean;
   decisions?: PageDecision[];
 }
+
+const VALID_PAYWALLS: Paywall[] = ["solidgate", "paypal", "primer"];
 
 const VALID_DECISIONS: PageDecision[] = ["buy", "skip", "skip_chase_buy", "skip_chase_skip"];
 const VALID_SCENARIOS: ScenarioName[] = [
@@ -60,6 +63,10 @@ function parseArgs(argv: string[]): CliArgs {
     throw new Error(`--scenario must be one of: ${VALID_SCENARIOS.join(", ")}`);
   }
   const headed = args.headed === "true" || process.env.HEADED === "1";
+  const paywall = (args.paywall ?? "solidgate") as Paywall;
+  if (!VALID_PAYWALLS.includes(paywall)) {
+    throw new Error(`--paywall must be one of: ${VALID_PAYWALLS.join(", ")}`);
+  }
   let decisions: PageDecision[] | undefined;
   if (args.decisions) {
     decisions = args.decisions.split(",").map((s) => s.trim()) as PageDecision[];
@@ -69,7 +76,7 @@ function parseArgs(argv: string[]): CliArgs {
       }
     }
   }
-  return { version, variant, scenario, headed, decisions };
+  return { version, variant, scenario, paywall, headed, decisions };
 }
 
 async function main(): Promise<void> {
@@ -118,7 +125,11 @@ async function main(): Promise<void> {
       args.scenario === "check_decline"
         ? "4123212486997559"
         : "4242424242424242";
-    const reg = await registerAndPayThroughFunnel(context, page, { log, card: funnelCard });
+    const reg = await registerAndPayThroughFunnel(context, page, {
+      log,
+      card: funnelCard,
+      paywall: args.paywall,
+    });
 
     const scenarioOpts = {
       artifactsDir,
