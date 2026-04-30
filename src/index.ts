@@ -143,6 +143,7 @@ async function main(): Promise<void> {
       syntheticEmail: reg.email,
       variant: args.variant,
       events,
+      version: args.version,
     };
     let report;
     switch (args.scenario) {

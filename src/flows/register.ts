@@ -45,13 +45,19 @@ export async function registerAndPayThroughFunnel(
   const password = opts.password ?? DEFAULT_PASSWORD;
 
   const paywall: Paywall = opts.paywall ?? "solidgate";
-  const sellingUrl = SELLING_PAGE_URL(paywall);
-  assertHostAllowed(sellingUrl);
+  // For paypal: do NOT set paywall flag at entry. Per Yelnur's instruction
+  // (2026-04-30), the flag is added at the selling page URL after walking
+  // through email/name/scratch/claim. Funnel payment itself still uses the
+  // Solidgate iframe (4242 card works); paywall=paypal flags the USER as
+  // a "PayPal channel" cohort — that affects the UPSELL mechanic
+  // downstream (double_confirmation instead of one_click).
+  const entryUrl = paywall === "paypal" ? SELLING_PAGE_URL("solidgate").replace("?paywall=solidgate", "") : SELLING_PAGE_URL(paywall);
+  assertHostAllowed(entryUrl);
 
-  log(`navigate ${sellingUrl}`);
+  log(`navigate ${entryUrl}`);
   // The funnel pulls a lot of marketing assets — full "load" event can exceed 30s.
   // We rely on explicit selectors below to know when the page is interactive.
-  await page.goto(sellingUrl, { waitUntil: "domcontentloaded", timeout: 60_000 });
+  await page.goto(entryUrl, { waitUntil: "domcontentloaded", timeout: 60_000 });
 
   // Step 1: email — wait for hydration before reading the DOM
   const emailSel = 'input[placeholder*="email" i], input[type="email"]';
@@ -126,6 +132,20 @@ export async function registerAndPayThroughFunnel(
   log("wait for selling page");
   await waitForSellingPageWithRecovery(page, log, 120_000);
 
+  // Step 5a: for paypal cohort, append &paywall=paypal to the current
+  // selling-page URL and reload. This is what the manual QAers do —
+  // marks the user as PayPal-channel without changing how the funnel
+  // checkout itself behaves (Solidgate iframe still serves 4242).
+  if (paywall === "paypal") {
+    const u = new URL(page.url());
+    if (u.searchParams.get("paywall") !== "paypal") {
+      u.searchParams.set("paywall", "paypal");
+      log(`append &paywall=paypal to selling-page URL`);
+      await page.goto(u.toString(), { waitUntil: "domcontentloaded", timeout: 60_000 });
+      await waitForSellingPageWithRecovery(page, log, 60_000);
+    }
+  }
+
   // Step 6a: pick the subscription plan tile if not the default 4-week.
   // Selling page has 3 plan buttons matching "1-week plan" / "4-week plan" /
   // "12-week plan". 4-week is auto-selected (Popular). Clicking another tile
@@ -148,11 +168,10 @@ export async function registerAndPayThroughFunnel(
     log(`fill card ${card.slice(0, 4)}…${card.slice(-4)} via Primer modal`);
     await fillPrimerPayment(page, card, expiry, cvv, log);
   } else {
-    // Solidgate (default) and PayPal both render the Solidgate iframe inline
-    // on chat-v3/email today. Discovered 2026-04-30: ?paywall=paypal does NOT
-    // currently route the chat-v3 funnel into a real PayPal flow — it falls
-    // back to Solidgate. True PayPal flow needs product-side investigation
-    // (different funnel entry, UTM, or subscription type).
+    // Solidgate (default) AND PayPal both render the Solidgate iframe at
+    // funnel checkout — this is by design. The paywall=paypal flag flags
+    // the user as PayPal-channel for downstream UPSELL routing
+    // (double_confirmation), not for funnel payment.
     log(`fill card ${card.slice(0, 4)}…${card.slice(-4)} via Solidgate iframe`);
     await fillSolidgatePayment(page, card, expiry, cvv);
   }

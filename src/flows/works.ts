@@ -1,7 +1,13 @@
 import { join } from "node:path";
 import type { Page } from "playwright";
 import type { CheckResult, PageDecision, PageObservation, RunReport, Verdict } from "../types.js";
-import { UPSELL_META, UPSELL_OVERRIDE_URL, UPSELL_OVERRIDE_URL_DECLINE, type UpsellVersion } from "../config/versions.js";
+import {
+  UPSELL_META,
+  UPSELL_OVERRIDE_URL,
+  UPSELL_OVERRIDE_URL_DECLINE,
+  type PurchaseMechanic,
+  type UpsellVersion,
+} from "../config/versions.js";
 import { STRIPE_CARDS, UPSELL_EVENTS } from "../config/checklist.js";
 import { EventCapture } from "../lib/events.js";
 import { aggregateVerdict } from "../lib/report.js";
@@ -14,6 +20,7 @@ export interface RunCheckWorksOpts {
   syntheticEmail: string;
   variant: "standard" | "chase";
   events: EventCapture;
+  version: UpsellVersion;
   decisions?: PageDecision[];
 }
 
@@ -137,7 +144,7 @@ async function applyDecision(
   observations[observations.length - 1]!.decisionTaken = decision;
 
   if (decision === "buy") {
-    return [...checks, ...(await doBuy(page, events, pageNum, "standard"))];
+    return [...checks, ...(await doBuy(page, events, pageNum, "standard", UPSELL_META[opts.version].mechanic))];
   }
 
   if (decision === "skip") {
@@ -200,7 +207,7 @@ async function applyDecision(
   observations[observations.length - 1]!.decisionTaken = decision === "skip_chase_buy" ? "buy" : "skip";
 
   if (decision === "skip_chase_buy") {
-    return [...checks, ...(await doBuy(page, events, pageNum, "chase"))];
+    return [...checks, ...(await doBuy(page, events, pageNum, "chase", UPSELL_META[opts.version].mechanic))];
   }
 
   // skip_chase_skip: click skip on the chase variant. Skip-on-chase IS what
@@ -233,17 +240,25 @@ async function applyDecision(
   return checks;
 }
 
-// Buy click + wait for purchase events. Returns checks. Used for both
-// standard and chase variants — the buy CTA looks the same on both.
+// Buy click + wait for purchase events. Mechanic-aware:
+//   one_click   — single click → expect purchase_click + successful_purchase.
+//   double_confirmation (PayPal-channel upsells like u15.1.x) — first click
+//     fires payment_intent_click and opens a "Confirm your payment" modal
+//     with another Confirm Payment button inside; click it → purchase_click +
+//     successful_purchase.
+//   two_click — handled at the page level by the path-walker (each page has
+//     its own one_click flow), so this function still runs as one_click.
 async function doBuy(
   page: Page,
   events: EventCapture,
   pageNum: number,
   variant: "standard" | "chase",
+  mechanic: PurchaseMechanic,
 ): Promise<CheckResult[]> {
   const checks: CheckResult[] = [];
   const beforeSuccess = countEvent(events, UPSELL_EVENTS.purchaseSuccess);
   const beforeClick = countEvent(events, UPSELL_EVENTS.purchaseClick);
+  const beforeIntent = countEvent(events, UPSELL_EVENTS.paymentIntent);
 
   const click = await clickBuyButton(page);
   checks.push({
@@ -253,6 +268,29 @@ async function doBuy(
     details: click.details,
   });
   if (click.verdict !== "pass") return checks;
+
+  if (mechanic === "double_confirmation") {
+    // First click triggered the intent — confirm the event and find the
+    // confirm-popup's CTA.
+    const gotIntent = await waitForEventCount(events, UPSELL_EVENTS.paymentIntent, beforeIntent + 1, 10_000);
+    checks.push({
+      id: `payment_intent_click_p${pageNum}_${variant}`,
+      description: `p${pageNum} ${variant}: pr_webapp_upsell_payment_intent_click fired`,
+      verdict: gotIntent ? "pass" : "fail",
+    });
+
+    // Wait for the "Confirm your payment" popup to render, then click its
+    // Confirm Payment button (DIFFERENT from the page-level one we just clicked).
+    await page.waitForTimeout(1_500);
+    const popupClick = await clickConfirmInPopup(page);
+    checks.push({
+      id: `confirm_in_popup_p${pageNum}_${variant}`,
+      description: `p${pageNum} ${variant}: Confirm Payment in popup clicked`,
+      verdict: popupClick.verdict,
+      details: popupClick.details,
+    });
+    if (popupClick.verdict !== "pass") return checks;
+  }
 
   const gotClickEvent = await waitForEventCount(events, UPSELL_EVENTS.purchaseClick, beforeClick + 1, 10_000);
   checks.push({
@@ -355,6 +393,57 @@ const POST_PURCHASE_MODAL_RX = /(continue|next|let'?s go|open|view|done|got it|p
 
 async function clickBuyButton(page: Page): Promise<{ verdict: Verdict; details: string }> {
   return clickFromCandidates(page, BUY_BUTTON_RX, "buy", { preferLargest: true });
+}
+
+// Click the Confirm Payment button INSIDE the double_confirmation popup.
+// The popup renders as a [role=dialog]; we scope the search to it so we
+// don't accidentally re-click the page-level Confirm Payment.
+async function clickConfirmInPopup(page: Page): Promise<{ verdict: Verdict; details: string }> {
+  const start = Date.now();
+  while (Date.now() - start < 15_000) {
+    const tagged = await page.evaluate(() => {
+      const dialogs = Array.from(document.querySelectorAll('[role="dialog"]')).filter(
+        (d) => (d as HTMLElement).offsetParent,
+      );
+      if (!dialogs.length) return false;
+      // Use the most recently-opened dialog (last in DOM order).
+      const dialog = dialogs[dialogs.length - 1] as HTMLElement;
+      const candidates = Array.from(
+        dialog.querySelectorAll('button, [role="button"], a'),
+      ) as HTMLElement[];
+      const re = /confirm payment|complete payment|pay now|proceed/i;
+      const matched = candidates.filter(
+        (el) => el.offsetParent && re.test((el.textContent || "").trim()),
+      );
+      if (!matched.length) return false;
+      matched[0]!.setAttribute("data-qaauto-popup-confirm", "1");
+      return true;
+    });
+    if (tagged) {
+      try {
+        await page
+          .locator('[data-qaauto-popup-confirm="1"]')
+          .first()
+          .click({ timeout: 8_000 });
+        await page.evaluate(() =>
+          document
+            .querySelectorAll("[data-qaauto-popup-confirm]")
+            .forEach((el) => el.removeAttribute("data-qaauto-popup-confirm")),
+        );
+        return { verdict: "pass", details: "Clicked Confirm Payment in popup" };
+      } catch (err) {
+        return {
+          verdict: "fail",
+          details: `Popup-confirm click threw: ${(err as Error).message.slice(0, 120)}`,
+        };
+      }
+    }
+    await page.waitForTimeout(500);
+  }
+  return {
+    verdict: "fail",
+    details: "double_confirmation popup didn't show a Confirm Payment button within 15s",
+  };
 }
 
 async function clickSkip(page: Page): Promise<{ verdict: Verdict; details: string }> {
@@ -481,7 +570,7 @@ export async function runCheckAlreadyPurchasedScenario(
   checks.push(checkEventFired(opts.events, UPSELL_EVENTS.view));
 
   // Step 1: buy page 1 normally to get into the post-purchase state.
-  checks.push(...(await doBuy(page, opts.events, 1, "standard")));
+  checks.push(...(await doBuy(page, opts.events, 1, "standard", UPSELL_META[opts.version].mechanic)));
   await page.waitForTimeout(2_500);
 
   // Step 2: reload the page WITHOUT clicking the success-modal Continue.

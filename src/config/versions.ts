@@ -1,9 +1,13 @@
 export const UPSELL_VERSIONS = [
   "u1.0.0",
   "u13.0.0",
+  "u13.0.1",
   "u13.0.3",
   "u13.0.4",
+  "u15.1.1",
+  "u15.1.2",
   "u15.1.3",
+  "u15.3.1",
   "u15.4.0",
   "u15.4.1",
   "u15.4.2",
@@ -70,9 +74,55 @@ export const UPSELL_META: Record<UpsellVersion, UpsellMeta> = {
     price: { full: 99.99, default: 49.99, chase: 39.99 },
     secondPagePrice: { full: 19.99, default: 1.99 },
   },
-  // Versions below are not in xlsx (newer A/B tests) — best-effort defaults.
-  // The runtime will discover the mechanic from page DOM and surface a warning.
-  "u15.1.3": { version: "u15.1.3", offer: "TBD", mechanic: "unknown", channels: ["solidgate"], pages: 1, price: { full: 0, default: 0 } },
+  // PayPal-only versions per Upsells.xlsx + verified empirically 2026-04-30
+  // that they use the double_confirmation mechanic: first buy click fires
+  // pr_webapp_upsell_payment_intent_click + opens a "Confirm your payment"
+  // popup with another Confirm Payment button; clicking it fires
+  // purchase_click + successful_purchase.
+  "u13.0.1": {
+    version: "u13.0.1",
+    offer: "The Unlimited AI Toolkit for 2026 (PayPal 1w)",
+    mechanic: "double_confirmation",
+    channels: ["paypal"],
+    pages: 1,
+    price: { full: 99.99, default: 39.99, chase: 29.99 },
+  },
+  "u15.1.1": {
+    version: "u15.1.1",
+    offer: "The Unlimited AI Toolkit for 2026 (PayPal 4w/12w, higher price)",
+    mechanic: "double_confirmation",
+    channels: ["paypal"],
+    pages: 1,
+    price: { full: 139.99, default: 69.99, chase: 55.99 },
+  },
+  "u15.1.2": {
+    version: "u15.1.2",
+    offer: "The Unlimited AI Toolkit for 2026 (PayPal 1w, lower price)",
+    mechanic: "double_confirmation",
+    channels: ["paypal"],
+    pages: 1,
+    price: { full: 99.99, default: 39.99, chase: 29.99 },
+  },
+  "u15.1.3": {
+    version: "u15.1.3",
+    offer: "The Unlimited AI Toolkit for 2026 (PayPal A/B test)",
+    mechanic: "double_confirmation",
+    channels: ["paypal"],
+    pages: 1,
+    // Verified empirically 2026-04-30: page 1 default $39.99, full $99.99.
+    // chase price not yet probed.
+    price: { full: 99.99, default: 39.99 },
+  },
+  "u15.3.1": {
+    version: "u15.3.1",
+    offer: "AI Toolkit + Prompts Library (PayPal A/B test, 4w/12w)",
+    mechanic: "double_confirmation",
+    channels: ["paypal"],
+    pages: 1,
+    price: { full: 139.99, default: 69.99, chase: 55.99 },
+  },
+  // u15.4.x — newer A/B tests not yet in xlsx; runtime will discover.
+  // For now treat as one_click with TBD prices.
   "u15.4.0": { version: "u15.4.0", offer: "TBD", mechanic: "unknown", channels: ["solidgate"], pages: 1, price: { full: 0, default: 0 } },
   "u15.4.1": { version: "u15.4.1", offer: "TBD", mechanic: "unknown", channels: ["solidgate"], pages: 1, price: { full: 0, default: 0 } },
   "u15.4.2": { version: "u15.4.2", offer: "TBD", mechanic: "unknown", channels: ["solidgate"], pages: 1, price: { full: 0, default: 0 } },
