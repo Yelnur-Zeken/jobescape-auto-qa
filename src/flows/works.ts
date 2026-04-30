@@ -246,6 +246,11 @@ async function applyDecision(
 //     fires payment_intent_click and opens a "Confirm your payment" modal
 //     with another Confirm Payment button inside; click it → purchase_click +
 //     successful_purchase.
+//   scroll_gated_one_click (PayPal-channel upsells like u1.1.3_claude) — buy
+//     button is gated until user scrolls past the price. Pre-scroll click
+//     scrolls page to price (no purchase events). Post-scroll click is a
+//     plain one_click. Walker scrolls the price-bearing element into view
+//     before clicking, then runs the one_click flow.
 //   two_click — handled at the page level by the path-walker (each page has
 //     its own one_click flow), so this function still runs as one_click.
 async function doBuy(
@@ -259,6 +264,19 @@ async function doBuy(
   const beforeSuccess = countEvent(events, UPSELL_EVENTS.purchaseSuccess);
   const beforeClick = countEvent(events, UPSELL_EVENTS.purchaseClick);
   const beforeIntent = countEvent(events, UPSELL_EVENTS.paymentIntent);
+
+  if (mechanic === "scroll_gated_one_click") {
+    const scroll = await scrollPriceIntoView(page);
+    checks.push({
+      id: `scroll_to_price_p${pageNum}_${variant}`,
+      description: `p${pageNum} ${variant}: scroll past price (gate satisfied)`,
+      verdict: scroll.verdict,
+      details: scroll.details,
+    });
+    // Settle layout after scroll so the buy button's pointer-events / state
+    // updates land before we click.
+    await page.waitForTimeout(800);
+  }
 
   const click = await clickBuyButton(page);
   checks.push({
@@ -446,6 +464,38 @@ async function clickConfirmInPopup(page: Page): Promise<{ verdict: Verdict; deta
   };
 }
 
+// Satisfy the scroll_gated_one_click gate: scroll the price-bearing element
+// into view so the buy button transitions to its active one_click state. We
+// look for any visible element whose text matches a $-price (e.g. "$69.99").
+// Picks the first such element below the buy button (or the most prominent
+// price box) and scrolls it to viewport center.
+async function scrollPriceIntoView(
+  page: Page,
+): Promise<{ verdict: Verdict; details: string }> {
+  const result = await page.evaluate(() => {
+    const priceRx = /\$\d+(?:[.,]\d{2})?/;
+    const all = Array.from(document.querySelectorAll("body *")) as HTMLElement[];
+    const candidates = all.filter((el) => {
+      if (!el.offsetParent) return false;
+      const text = (el.textContent || "").trim();
+      if (!text || text.length > 80) return false;
+      return priceRx.test(text);
+    });
+    if (!candidates.length) return { ok: false, reason: "no $-priced element found" };
+    candidates.sort((a, b) => {
+      const ar = a.getBoundingClientRect();
+      const br = b.getBoundingClientRect();
+      return ar.top - br.top;
+    });
+    const target = candidates[0]!;
+    target.scrollIntoView({ behavior: "instant" as ScrollBehavior, block: "center" });
+    return { ok: true, reason: `scrolled to "${(target.textContent || "").trim().slice(0, 40)}"` };
+  });
+  return result.ok
+    ? { verdict: "pass", details: result.reason }
+    : { verdict: "ambiguous", details: result.reason };
+}
+
 async function clickSkip(page: Page): Promise<{ verdict: Verdict; details: string }> {
   // Skip is usually a small link/button in the header — pick the first match,
   // not the largest.
@@ -580,9 +630,16 @@ export async function runCheckAlreadyPurchasedScenario(
   observations.push(await snapshotPage(page, opts.events, opts.artifactsDir, observations.length));
 
   // Step 3: click Buy AGAIN. This is what triggers the "Already purchased"
-  // modal + the pr_webapp_upsell_unsuccessful_purchase event.
+  // modal + the pr_webapp_upsell_unsuccessful_purchase event. For
+  // scroll_gated_one_click versions, satisfy the gate first by scrolling the
+  // price into view (otherwise the click is consumed as scroll and no events
+  // fire).
   const beforeFails = countEvent(opts.events, UPSELL_EVENTS.purchaseFail);
   const beforeClicks = countEvent(opts.events, UPSELL_EVENTS.purchaseClick);
+  if (UPSELL_META[version].mechanic === "scroll_gated_one_click") {
+    await scrollPriceIntoView(page);
+    await page.waitForTimeout(800);
+  }
   const buyAgain = await clickBuyButton(page);
   checks.push({
     id: "buy_again_after_reload",
