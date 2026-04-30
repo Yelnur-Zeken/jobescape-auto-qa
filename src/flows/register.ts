@@ -10,6 +10,8 @@ export interface RegisterResult {
   upsellLandingUrl: string;
 }
 
+export type Subscription = "1week" | "4week" | "12week";
+
 interface RegisterOptions {
   card?: string;
   expiry?: string;
@@ -17,7 +19,8 @@ interface RegisterOptions {
   email?: string;
   fullName?: string;
   password?: string;
-  paywall?: Paywall;     // solidgate (default) | paypal | primer
+  paywall?: Paywall;          // solidgate (default) | paypal | primer
+  subscription?: Subscription; // 4week (funnel default) | 1week | 12week
   log?: (line: string) => void;
 }
 
@@ -122,36 +125,37 @@ export async function registerAndPayThroughFunnel(
   // click Try again whenever the error page appears.
   log("wait for selling page");
   await waitForSellingPageWithRecovery(page, log, 120_000);
+
+  // Step 6a: pick the subscription plan tile if not the default 4-week.
+  // Selling page has 3 plan buttons matching "1-week plan" / "4-week plan" /
+  // "12-week plan". 4-week is auto-selected (Popular). Clicking another tile
+  // changes selection; subsequent GET MY PLAN buys whatever is selected.
+  const subscription: Subscription = opts.subscription ?? "4week";
+  if (subscription !== "4week") {
+    const planRx = subscription === "1week" ? /1[-\s]?week\s+plan/i : /12[-\s]?week\s+plan/i;
+    log(`select ${subscription} plan tile`);
+    await clickPlanTile(page, planRx);
+    await page.waitForTimeout(500);
+  }
+
   log("click GET MY PLAN");
   // Multiple GET MY PLAN buttons exist (header + main + footer); pick the
   // largest visible one and dispatch a real click via Playwright.
   await clickLargestVisibleButtonReally(page, /^get my plan$/i, 30_000);
 
-  // Step 7: Solidgate iframe — fill card and submit
-  log("wait for Solidgate iframe");
-  const iframeSelector = 'iframe[name="solid-payment-form-iframe"], iframe#solid-payment-form-iframe';
-  // The iframe is preloaded at 0x0 then expanded after GET MY PLAN — first wait
-  // for attachment, then for it to actually be sized for interaction.
-  await page.waitForSelector(iframeSelector, { state: "attached", timeout: 30_000 });
-  await page.waitForFunction(
-    (sel) => {
-      const f = document.querySelector(sel) as HTMLIFrameElement | null;
-      if (!f) return false;
-      const r = f.getBoundingClientRect();
-      return r.width > 100 && r.height > 100;
-    },
-    iframeSelector,
-    { timeout: 30_000 },
-  );
-
-  const solid = page.frameLocator(iframeSelector);
-  log(`fill card ${card.slice(0, 4)}…${card.slice(-4)}`);
-  await solid.getByRole("textbox", { name: /credit card number/i }).fill(card);
-  await solid.getByRole("textbox", { name: /expiration date/i }).fill(expiry);
-  await solid.getByRole("textbox", { name: /cvv/i }).fill(cvv);
-
-  log("click Confirm payment");
-  await solid.getByRole("button", { name: /confirm payment/i }).click();
+  // Step 7: payment form — channel-specific.
+  if (paywall === "primer") {
+    log(`fill card ${card.slice(0, 4)}…${card.slice(-4)} via Primer modal`);
+    await fillPrimerPayment(page, card, expiry, cvv, log);
+  } else {
+    // Solidgate (default) and PayPal both render the Solidgate iframe inline
+    // on chat-v3/email today. Discovered 2026-04-30: ?paywall=paypal does NOT
+    // currently route the chat-v3 funnel into a real PayPal flow — it falls
+    // back to Solidgate. True PayPal flow needs product-side investigation
+    // (different funnel entry, UTM, or subscription type).
+    log(`fill card ${card.slice(0, 4)}…${card.slice(-4)} via Solidgate iframe`);
+    await fillSolidgatePayment(page, card, expiry, cvv);
+  }
 
   // Step 8: redirected to /auth/register on stage
   log("wait for /auth/register");
@@ -178,6 +182,109 @@ export async function registerAndPayThroughFunnel(
 
 // Pick the visually-largest visible button matching `rx`, expose a stable
 // data-testid on it, then click it via Playwright (real, trusted mouse event).
+// Solidgate payment: single iframe at #solid-payment-form-iframe with three
+// fields (Credit Card Number, Expiration Date, CVV) and a Confirm Payment
+// submit button. The iframe is preloaded at 0x0 then expanded after GET MY
+// PLAN — wait for attachment, then for non-zero size before filling.
+async function fillSolidgatePayment(
+  page: Page,
+  card: string,
+  expiry: string,
+  cvv: string,
+): Promise<void> {
+  const iframeSelector = 'iframe[name="solid-payment-form-iframe"], iframe#solid-payment-form-iframe';
+  await page.waitForSelector(iframeSelector, { state: "attached", timeout: 30_000 });
+  await page.waitForFunction(
+    (sel) => {
+      const f = document.querySelector(sel) as HTMLIFrameElement | null;
+      if (!f) return false;
+      const r = f.getBoundingClientRect();
+      return r.width > 100 && r.height > 100;
+    },
+    iframeSelector,
+    { timeout: 30_000 },
+  );
+
+  const solid = page.frameLocator(iframeSelector);
+  await solid.getByRole("textbox", { name: /credit card number/i }).fill(card);
+  await solid.getByRole("textbox", { name: /expiration date/i }).fill(expiry);
+  await solid.getByRole("textbox", { name: /cvv/i }).fill(cvv);
+  await solid.getByRole("button", { name: /confirm payment/i }).click();
+}
+
+// Primer payment: GET MY PLAN reveals a "Complete Payment" button on the
+// page; clicking it opens a [role=dialog] modal with three SEPARATE iframes
+// (one each for card, expiration, CVV) — different from Solidgate's single
+// iframe. iframe titles are localised: e.g. "Номер карты", "Срок действия
+// (ММ/ГГ)", "CVV" on the ru locale; "Card Number", "Expiration Date", "CVV"
+// on en. Submit is "Complete Payment" inside the dialog.
+async function fillPrimerPayment(
+  page: Page,
+  card: string,
+  expiry: string,
+  cvv: string,
+  log: (s: string) => void,
+): Promise<void> {
+  log("click 'Complete Payment' to open Primer modal");
+  await clickVisibleButtonByText(page, /^complete payment$/i, { timeout: 30_000 });
+
+  log("wait for Primer dialog");
+  await page.waitForSelector('[role="dialog"]', { timeout: 30_000 });
+  // Modal animates in; let it settle before reaching into iframes.
+  await page.waitForTimeout(1_500);
+
+  const cardFrame = page.frameLocator(
+    'iframe[title*="Номер карты" i], iframe[title*="Card Number" i], iframe[title*="Card number" i]',
+  );
+  const expFrame = page.frameLocator(
+    'iframe[title*="Срок действия" i], iframe[title*="Expiration" i], iframe[title*="Expiry" i]',
+  );
+  const cvvFrame = page.frameLocator('iframe[title="CVV"], iframe[title="CVC"]');
+
+  await cardFrame.getByRole("textbox").first().fill(card);
+  await expFrame.getByRole("textbox").first().fill(expiry);
+  await cvvFrame.getByRole("textbox").first().fill(cvv);
+
+  log("click Complete Payment in Primer modal");
+  // The dialog's submit button has the same text as the page-level opener;
+  // scope to the dialog to disambiguate.
+  await page
+    .locator('[role="dialog"]')
+    .last()
+    .getByRole("button", { name: /^complete payment$/i })
+    .click();
+}
+
+// Click the plan tile (1-week / 4-week / 12-week) on the selling page so
+// that the subsequent GET MY PLAN buys the right subscription. Tiles are
+// rendered as buttons whose text starts with e.g. "1-week plan$17.77...".
+async function clickPlanTile(page: Page, rx: RegExp): Promise<void> {
+  const start = Date.now();
+  while (Date.now() - start < 15_000) {
+    const tagged = await page.evaluate((source) => {
+      const re = new RegExp(source.pattern, source.flags);
+      const btns = Array.from(document.querySelectorAll("button"))
+        .filter((b) => (b as HTMLElement).offsetParent && re.test((b.textContent || "").trim()));
+      if (!btns.length) return false;
+      btns[0]!.setAttribute("data-qaauto-plan", "1");
+      return true;
+    }, { pattern: rx.source, flags: rx.flags });
+    if (tagged) {
+      try {
+        await page.locator('[data-qaauto-plan="1"]').first().click({ timeout: 8_000 });
+        await page.evaluate(() =>
+          document.querySelectorAll('[data-qaauto-plan]').forEach((el) => el.removeAttribute("data-qaauto-plan")),
+        );
+        return;
+      } catch (err) {
+        throw new Error(`Plan tile click failed: ${(err as Error).message.slice(0, 120)}`);
+      }
+    }
+    await page.waitForTimeout(250);
+  }
+  throw new Error(`No plan tile matching ${rx} found within 15s`);
+}
+
 async function clickLargestVisibleButtonReally(page: Page, rx: RegExp, timeout: number): Promise<void> {
   const start = Date.now();
   while (Date.now() - start < timeout) {

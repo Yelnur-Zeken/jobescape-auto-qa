@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { config as loadEnv } from "dotenv";
 import { chromium } from "playwright";
 import { UPSELL_VERSIONS, type Paywall, type UpsellVersion } from "./config/versions.js";
-import { registerAndPayThroughFunnel } from "./flows/register.js";
+import { registerAndPayThroughFunnel, type Subscription } from "./flows/register.js";
 import { runCheckUiScenario } from "./flows/upsell.js";
 import {
   runCheckAlreadyPurchasedScenario,
@@ -22,11 +22,13 @@ interface CliArgs {
   variant: "standard" | "chase";
   scenario: ScenarioName;
   paywall: Paywall;
+  subscription: Subscription;
   headed: boolean;
   decisions?: PageDecision[];
 }
 
 const VALID_PAYWALLS: Paywall[] = ["solidgate", "paypal", "primer"];
+const VALID_SUBSCRIPTIONS: Subscription[] = ["1week", "4week", "12week"];
 
 const VALID_DECISIONS: PageDecision[] = ["buy", "skip", "skip_chase_buy", "skip_chase_skip"];
 const VALID_SCENARIOS: ScenarioName[] = [
@@ -67,6 +69,10 @@ function parseArgs(argv: string[]): CliArgs {
   if (!VALID_PAYWALLS.includes(paywall)) {
     throw new Error(`--paywall must be one of: ${VALID_PAYWALLS.join(", ")}`);
   }
+  const subscription = (args.subscription ?? "4week") as Subscription;
+  if (!VALID_SUBSCRIPTIONS.includes(subscription)) {
+    throw new Error(`--subscription must be one of: ${VALID_SUBSCRIPTIONS.join(", ")}`);
+  }
   let decisions: PageDecision[] | undefined;
   if (args.decisions) {
     decisions = args.decisions.split(",").map((s) => s.trim()) as PageDecision[];
@@ -76,7 +82,7 @@ function parseArgs(argv: string[]): CliArgs {
       }
     }
   }
-  return { version, variant, scenario, paywall, headed, decisions };
+  return { version, variant, scenario, paywall, subscription, headed, decisions };
 }
 
 async function main(): Promise<void> {
@@ -129,6 +135,7 @@ async function main(): Promise<void> {
       log,
       card: funnelCard,
       paywall: args.paywall,
+      subscription: args.subscription,
     });
 
     const scenarioOpts = {
