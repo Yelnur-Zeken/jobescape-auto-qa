@@ -23,6 +23,7 @@ import {
   snapshotStep,
 } from "../lib/walker.js";
 import { EventCapture } from "../lib/events.js";
+import { dismissActiveUpsell } from "../lib/upsell-bypass.js";
 
 export type UnsubStrategy =
   | "pause_first"     // click "Pause subscription", walk all follow-ups
@@ -37,6 +38,10 @@ export interface RunUnsubFlowOpts {
   variant: "standard" | "chase";
   strategy?: UnsubStrategy;
   maxSteps?: number;
+  // /my-profile/manage-subscriptions is whitelisted past upsell in current
+  // testing. Set this to true if a future version requires the upsell to
+  // be dismissed first. Off by default.
+  bypassUpsell?: boolean;
 }
 
 const ENTRY_URL =
@@ -50,6 +55,12 @@ export async function runCheckUnsubFlowScenario(
   const startedAt = new Date().toISOString();
   const counters = attachCounters(page);
   assertHostAllowed(ENTRY_URL);
+
+  const bypassNotes: string[] = [];
+  if (opts.bypassUpsell) {
+    const result = await dismissActiveUpsell(page, (s) => bypassNotes.push(s));
+    bypassNotes.push(`bypass-upsell: dismissed=${result.dismissed} attempts=${result.attempts} (${result.details})`);
+  }
 
   await page.goto(ENTRY_URL, { waitUntil: "domcontentloaded", timeout: 60_000 });
   await page.waitForTimeout(3000);
@@ -145,6 +156,9 @@ export async function runCheckUnsubFlowScenario(
     `Unique button labels across walk: ${JSON.stringify(allButtons)}`,
     `Strategy: ${strategy}`,
   ];
+  if (bypassNotes.length) {
+    notes.push(`Upsell-bypass: ${bypassNotes.join(" | ")}`);
+  }
 
   const verdict: Verdict = aggregateVerdict(checks.map((c) => c.verdict));
   return {

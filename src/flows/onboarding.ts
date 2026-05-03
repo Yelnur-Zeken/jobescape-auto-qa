@@ -39,6 +39,7 @@ import {
   snapshotStep,
 } from "../lib/walker.js";
 import { EventCapture } from "../lib/events.js";
+import { dismissActiveUpsell } from "../lib/upsell-bypass.js";
 
 export type OnboardingDecisionStrategy =
   | "pick_first"
@@ -54,6 +55,11 @@ export interface RunOnboardingOpts {
   onboardingVersion: string;
   decisionStrategy?: OnboardingDecisionStrategy;
   maxSteps?: number;
+  // Stage middleware redirects fresh post-register users back to
+  // /additional_offer for some target URLs. /onboarding is whitelisted in
+  // current testing — but for newer versions or stricter middleware, set
+  // this to true to dismiss the upsell first. Off by default.
+  bypassUpsell?: boolean;
 }
 
 const DEFAULT_MAX_STEPS = 60;
@@ -66,6 +72,12 @@ export async function runCheckOnboardingScenario(
   const counters = attachCounters(page);
   const url = `https://stage.jobescape.me/onboarding?onboarding_version=${encodeURIComponent(opts.onboardingVersion)}`;
   assertHostAllowed(url);
+
+  const bypassNotes: string[] = [];
+  if (opts.bypassUpsell) {
+    const result = await dismissActiveUpsell(page, (s) => bypassNotes.push(s));
+    bypassNotes.push(`bypass-upsell: dismissed=${result.dismissed} attempts=${result.attempts} (${result.details})`);
+  }
 
   await page.goto(url, { waitUntil: "domcontentloaded", timeout: 60_000 });
   await page.waitForTimeout(3000);
@@ -151,6 +163,9 @@ export async function runCheckOnboardingScenario(
   // to surface "all UI elements present in this onboarding".
   const allButtonLabels = Array.from(new Set(steps.flatMap((s) => s.visibleButtons)));
   notes.push(`Unique button labels across walk: ${JSON.stringify(allButtonLabels)}`);
+  if (bypassNotes.length) {
+    notes.push(`Upsell-bypass: ${bypassNotes.join(" | ")}`);
+  }
 
   const verdict: Verdict = aggregateVerdict(checks.map((c) => c.verdict));
   const report: RunReport = {

@@ -47,6 +47,7 @@ interface CliArgs {
   // Shared
   headed: boolean;
   maxSteps?: number;
+  bypassUpsell?: boolean;
 }
 
 const VALID_PAYWALLS: Paywall[] = ["solidgate", "paypal", "primer"];
@@ -158,6 +159,15 @@ function parseArgs(argv: string[]): CliArgs {
     }
   }
 
+  // Optional upsell-bypass flag (used by feature/onboarding/unsub flows)
+  const bypassUpsell = args["bypass-upsell"] === "true" || args.bypassUpsell === "true"
+    ? true
+    : args["bypass-upsell"] === "false" || args.bypassUpsell === "false"
+      ? false
+      : undefined;
+  // For check_feature default is true (most main-app pages need it).
+  // For check_onboarding/check_unsubflow default is false (whitelisted).
+
   // Feature fields
   let featureUrl: string | undefined;
   let featureSpec: string | undefined;
@@ -191,6 +201,7 @@ function parseArgs(argv: string[]): CliArgs {
     featureMode,
     headed,
     maxSteps,
+    bypassUpsell,
   };
 }
 
@@ -279,6 +290,7 @@ async function main(): Promise<void> {
           onboardingVersion: args.onboardingVersion!,
           decisionStrategy: args.onboardingStrategy,
           maxSteps: args.maxSteps,
+          bypassUpsell: args.bypassUpsell ?? false,
         });
         break;
       case "check_unsubflow":
@@ -286,6 +298,7 @@ async function main(): Promise<void> {
           ...baseOpts,
           strategy: args.unsubStrategy,
           maxSteps: args.maxSteps,
+          bypassUpsell: args.bypassUpsell ?? false,
         });
         break;
       case "check_feature":
@@ -295,6 +308,7 @@ async function main(): Promise<void> {
           featureSpec: args.featureSpec,
           mode: args.featureMode,
           maxSteps: args.maxSteps,
+          bypassUpsell: args.bypassUpsell ?? true,
         });
         break;
     }

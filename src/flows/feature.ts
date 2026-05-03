@@ -19,6 +19,7 @@ import { aggregateVerdict } from "../lib/report.js";
 import { assertHostAllowed } from "../lib/safety.js";
 import { attachCounters, clickVisibleButtonByText, escapeRx, snapshotStep } from "../lib/walker.js";
 import { EventCapture } from "../lib/events.js";
+import { dismissActiveUpsell } from "../lib/upsell-bypass.js";
 
 export type FeatureMode =
   | "snapshot"          // navigate + dump page state, no interaction
@@ -34,6 +35,9 @@ export interface RunFeatureOpts {
   featureSpec?: string;          // free-form description, dumped to report.notes
   mode?: FeatureMode;
   maxSteps?: number;
+  // When true (default), dismiss the active upsell after registration so
+  // navigations to main-app pages (/apps, /academy/*, /my-profile/*) work.
+  bypassUpsell?: boolean;
 }
 
 const DEFAULT_MAX_STEPS = 10;
@@ -48,6 +52,14 @@ export async function runCheckFeatureScenario(
 
   const mode: FeatureMode = opts.mode ?? "snapshot";
   const maxSteps = opts.maxSteps ?? DEFAULT_MAX_STEPS;
+  const bypassUpsell = opts.bypassUpsell ?? true;
+
+  const bypassNotes: string[] = [];
+  if (bypassUpsell) {
+    const log = (s: string) => bypassNotes.push(s);
+    const result = await dismissActiveUpsell(page, log);
+    bypassNotes.push(`bypass-upsell: dismissed=${result.dismissed} attempts=${result.attempts} finalUrl=${result.finalUrl} (${result.details})`);
+  }
 
   await page.goto(opts.featureUrl, { waitUntil: "domcontentloaded", timeout: 60_000 });
   await page.waitForTimeout(3000);
@@ -125,6 +137,9 @@ export async function runCheckFeatureScenario(
   if (opts.featureSpec) notes.push(`Feature spec from user: ${opts.featureSpec}`);
   notes.push(`Mode: ${mode}; steps walked: ${steps.length}`);
   notes.push(`Final URL: ${page.url()}`);
+  if (bypassNotes.length) {
+    notes.push(`Upsell-bypass: ${bypassNotes.join(" | ")}`);
+  }
   if (allConsoleErrors.length) notes.push(`Console errors (first 5): ${allConsoleErrors.slice(0, 5).join(" | ")}`);
   if (allNetworkErrors.length) notes.push(`Network errors (first 5): ${allNetworkErrors.slice(0, 5).join(" | ")}`);
 
