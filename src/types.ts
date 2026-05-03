@@ -44,6 +44,26 @@ export interface PageObservation {
   decisionTaken?: string;      // "buy" | "skip" | etc — filled when next action runs
 }
 
+// Step in a generic walked flow (onboarding / unsub / feature). Captures
+// structure of one screen and what action drove the transition. Distinct
+// from PageObservation (which is upsell-specific with prices/events).
+export interface WalkedStep {
+  index: number;
+  url: string;
+  pageId?: string | null;        // funnel page_id query param when present
+  quizPageId?: string | null;    // funnel quiz_page_id query param when present
+  title: string;
+  headings: string[];
+  visibleButtons: string[];
+  visibleLinks: string[];        // text|href pairs
+  visibleInputs: { type: string; placeholder: string; name: string }[];
+  bodyPreview: string;
+  screenshotPath: string;
+  decisionTaken: string;
+  newConsoleErrors: string[];
+  newNetworkErrors: string[];    // 4xx/5xx responses observed since last step
+}
+
 export interface RunReport {
   runId: string;
   startedAt: string;
@@ -57,4 +77,12 @@ export interface RunReport {
   observations: PageObservation[];
   verdict: Verdict;
   artifactsDir: string;
+  // Optional generic-flow target identifier (onboarding version, unsub label,
+  // feature spec slug). Distinct from upsellVersion which only makes sense
+  // for upsell scenarios.
+  target?: string;
+  // Optional walked-step trace for non-upsell flows.
+  walkedSteps?: WalkedStep[];
+  // Optional free-form notes appended by a flow; surfaces in summary.
+  notes?: string[];
 }

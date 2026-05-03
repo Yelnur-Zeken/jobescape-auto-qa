@@ -9,34 +9,77 @@ import {
   runCheckDeclineScenario,
   runCheckWorksScenario,
 } from "./flows/works.js";
+import { runCheckOnboardingScenario, type OnboardingDecisionStrategy } from "./flows/onboarding.js";
+import { runCheckUnsubFlowScenario, type UnsubStrategy } from "./flows/unsubflow.js";
+import { runCheckFeatureScenario, type FeatureMode } from "./flows/feature.js";
 import type { PageDecision } from "./types.js";
 import { EventCapture } from "./lib/events.js";
 import { newRunDir, persistReport, summarize } from "./lib/report.js";
 
 loadEnv();
 
-type ScenarioName = "check_ui" | "check_works" | "check_already_purchased" | "check_decline";
+type ScenarioName =
+  | "check_ui"
+  | "check_works"
+  | "check_already_purchased"
+  | "check_decline"
+  | "check_onboarding"
+  | "check_unsubflow"
+  | "check_feature";
 
 interface CliArgs {
-  version: UpsellVersion;
-  variant: "standard" | "chase";
   scenario: ScenarioName;
+  // Upsell-only
+  version?: UpsellVersion;
+  variant: "standard" | "chase";
   paywall: Paywall;
   subscription: Subscription;
-  headed: boolean;
   decisions?: PageDecision[];
+  // Onboarding-only
+  onboardingVersion?: string;
+  onboardingStrategy?: OnboardingDecisionStrategy;
+  // Unsub-only
+  unsubStrategy?: UnsubStrategy;
+  // Feature-only
+  featureUrl?: string;
+  featureSpec?: string;
+  featureMode?: FeatureMode;
+  // Shared
+  headed: boolean;
+  maxSteps?: number;
 }
 
 const VALID_PAYWALLS: Paywall[] = ["solidgate", "paypal", "primer"];
 const VALID_SUBSCRIPTIONS: Subscription[] = ["1week", "4week", "12week"];
-
 const VALID_DECISIONS: PageDecision[] = ["buy", "skip", "skip_chase_buy", "skip_chase_skip"];
 const VALID_SCENARIOS: ScenarioName[] = [
   "check_ui",
   "check_works",
   "check_already_purchased",
   "check_decline",
+  "check_onboarding",
+  "check_unsubflow",
+  "check_feature",
 ];
+const UPSELL_SCENARIOS = new Set<ScenarioName>([
+  "check_ui",
+  "check_works",
+  "check_already_purchased",
+  "check_decline",
+]);
+const VALID_ONBOARDING_STRATEGIES: OnboardingDecisionStrategy[] = [
+  "pick_first",
+  "pick_last",
+  "all_skip",
+  "explore_first_5",
+];
+const VALID_UNSUB_STRATEGIES: UnsubStrategy[] = [
+  "pause_first",
+  "turn_off_first",
+  "explore_buttons",
+  "pick_last",
+];
+const VALID_FEATURE_MODES: FeatureMode[] = ["snapshot", "explore_buttons", "explore_links"];
 
 function parseArgs(argv: string[]): CliArgs {
   const args: Record<string, string> = {};
@@ -52,17 +95,15 @@ function parseArgs(argv: string[]): CliArgs {
       }
     }
   }
-  const version = (args.version ?? "u1.0.0") as UpsellVersion;
-  if (!UPSELL_VERSIONS.includes(version)) {
-    throw new Error(`Unknown --version "${version}". Allowed: ${UPSELL_VERSIONS.join(", ")}`);
-  }
-  const variant = (args.variant ?? "standard") as "standard" | "chase";
-  if (variant !== "standard" && variant !== "chase") {
-    throw new Error(`--variant must be "standard" or "chase"`);
-  }
+
   const scenario = (args.scenario ?? "check_ui") as ScenarioName;
   if (!VALID_SCENARIOS.includes(scenario)) {
     throw new Error(`--scenario must be one of: ${VALID_SCENARIOS.join(", ")}`);
+  }
+
+  const variant = (args.variant ?? "standard") as "standard" | "chase";
+  if (variant !== "standard" && variant !== "chase") {
+    throw new Error(`--variant must be "standard" or "chase"`);
   }
   const headed = args.headed === "true" || process.env.HEADED === "1";
   const paywall = (args.paywall ?? "solidgate") as Paywall;
@@ -73,31 +114,104 @@ function parseArgs(argv: string[]): CliArgs {
   if (!VALID_SUBSCRIPTIONS.includes(subscription)) {
     throw new Error(`--subscription must be one of: ${VALID_SUBSCRIPTIONS.join(", ")}`);
   }
+
+  // Upsell-scenario fields
+  let version: UpsellVersion | undefined;
   let decisions: PageDecision[] | undefined;
-  if (args.decisions) {
-    decisions = args.decisions.split(",").map((s) => s.trim()) as PageDecision[];
-    for (const d of decisions) {
-      if (!VALID_DECISIONS.includes(d)) {
-        throw new Error(`Invalid decision "${d}". Allowed: ${VALID_DECISIONS.join(", ")}`);
+  if (UPSELL_SCENARIOS.has(scenario)) {
+    version = (args.version ?? "u1.0.0") as UpsellVersion;
+    if (!UPSELL_VERSIONS.includes(version)) {
+      throw new Error(`Unknown --version "${version}". Allowed: ${UPSELL_VERSIONS.join(", ")}`);
+    }
+    if (args.decisions) {
+      decisions = args.decisions.split(",").map((s) => s.trim()) as PageDecision[];
+      for (const d of decisions) {
+        if (!VALID_DECISIONS.includes(d)) {
+          throw new Error(`Invalid decision "${d}". Allowed: ${VALID_DECISIONS.join(", ")}`);
+        }
       }
     }
   }
-  return { version, variant, scenario, paywall, subscription, headed, decisions };
+
+  // Onboarding fields
+  let onboardingVersion: string | undefined;
+  let onboardingStrategy: OnboardingDecisionStrategy | undefined;
+  if (scenario === "check_onboarding") {
+    onboardingVersion = args["onboarding-version"] ?? args.onboardingVersion;
+    if (!onboardingVersion) {
+      throw new Error(
+        `--onboarding-version is required for scenario=check_onboarding (e.g. --onboarding-version o2.2.0)`,
+      );
+    }
+    onboardingStrategy = (args["onboarding-strategy"] ?? args.onboardingStrategy ?? "pick_first") as OnboardingDecisionStrategy;
+    if (!VALID_ONBOARDING_STRATEGIES.includes(onboardingStrategy)) {
+      throw new Error(`--onboarding-strategy must be one of: ${VALID_ONBOARDING_STRATEGIES.join(", ")}`);
+    }
+  }
+
+  // Unsub fields
+  let unsubStrategy: UnsubStrategy | undefined;
+  if (scenario === "check_unsubflow") {
+    unsubStrategy = (args["unsub-strategy"] ?? args.unsubStrategy ?? "explore_buttons") as UnsubStrategy;
+    if (!VALID_UNSUB_STRATEGIES.includes(unsubStrategy)) {
+      throw new Error(`--unsub-strategy must be one of: ${VALID_UNSUB_STRATEGIES.join(", ")}`);
+    }
+  }
+
+  // Feature fields
+  let featureUrl: string | undefined;
+  let featureSpec: string | undefined;
+  let featureMode: FeatureMode | undefined;
+  if (scenario === "check_feature") {
+    featureUrl = args["feature-url"] ?? args.featureUrl;
+    if (!featureUrl) {
+      throw new Error(`--feature-url is required for scenario=check_feature`);
+    }
+    featureSpec = args["feature-spec"] ?? args.featureSpec;
+    featureMode = (args["feature-mode"] ?? args.featureMode ?? "snapshot") as FeatureMode;
+    if (!VALID_FEATURE_MODES.includes(featureMode)) {
+      throw new Error(`--feature-mode must be one of: ${VALID_FEATURE_MODES.join(", ")}`);
+    }
+  }
+
+  const maxSteps = args["max-steps"] ? Number(args["max-steps"]) : undefined;
+
+  return {
+    scenario,
+    version,
+    variant,
+    paywall,
+    subscription,
+    decisions,
+    onboardingVersion,
+    onboardingStrategy,
+    unsubStrategy,
+    featureUrl,
+    featureSpec,
+    featureMode,
+    headed,
+    maxSteps,
+  };
 }
 
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
-  const runId = `${Date.now()}-${randomBytes(2).toString("hex")}-${args.version}-${args.scenario}`;
+  const targetLabel =
+    args.version ??
+    args.onboardingVersion ??
+    (args.featureUrl ? `feat-${new URL(args.featureUrl).pathname.replace(/[^a-z0-9]/gi, "_").slice(0, 40)}` : "unsub");
+  const runId = `${Date.now()}-${randomBytes(2).toString("hex")}-${targetLabel}-${args.scenario}`;
   const artifactsDir = newRunDir(runId);
 
   console.log(`▶ run ${runId}`);
-  console.log(`  version=${args.version} variant=${args.variant} scenario=${args.scenario} headed=${args.headed}`);
+  console.log(`  scenario=${args.scenario} variant=${args.variant} headed=${args.headed}`);
+  if (args.version) console.log(`  upsell=${args.version} paywall=${args.paywall} subscription=${args.subscription}`);
+  if (args.onboardingVersion) console.log(`  onboarding=${args.onboardingVersion} strategy=${args.onboardingStrategy}`);
+  if (args.unsubStrategy) console.log(`  unsub-strategy=${args.unsubStrategy}`);
+  if (args.featureUrl) console.log(`  feature-url=${args.featureUrl} mode=${args.featureMode}`);
+  if (args.featureSpec) console.log(`  feature-spec="${args.featureSpec}"`);
   console.log(`  artifacts=${artifactsDir}`);
 
-  // Funnel error-pages out under default headless config — the navigator.webdriver
-  // signal and the "HeadlessChrome" UA tip the marketing-funnel error guard.
-  // We disable AutomationControlled and pin a normal Chrome UA + small humanising
-  // overrides so the funnel treats us as a real browser.
   const browser = await chromium.launch({
     headless: !args.headed,
     args: [
@@ -112,7 +226,6 @@ async function main(): Promise<void> {
       "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
     deviceScaleFactor: 2,
   });
-  // Hide navigator.webdriver before any page script reads it.
   await context.addInitScript(() => {
     Object.defineProperty(navigator, "webdriver", { get: () => undefined });
   });
@@ -120,13 +233,14 @@ async function main(): Promise<void> {
 
   const events = new EventCapture();
   events.attach(page);
-
   const log = (line: string) => console.log(`  · ${line}`);
 
   try {
-    // For check_decline we register with the Solidgate "succeeds first /
-    // declines on subsequent charges" test card so the upsell purchase
-    // retry-charges the saved card and declines.
+    // All scenarios except an explicit no-auth feature dump need a registered
+    // user. For now: every scenario registers via funnel; this matches user's
+    // ask ("for unsub flow you can also create a new user every time, like
+    // upsells") and keeps the path uniform. Onboarding could reuse a user but
+    // freshness avoids state-pollution issues.
     const funnelCard =
       args.scenario === "check_decline"
         ? "4123212486997559"
@@ -138,26 +252,50 @@ async function main(): Promise<void> {
       subscription: args.subscription,
     });
 
-    const scenarioOpts = {
+    const baseOpts = {
       artifactsDir,
       syntheticEmail: reg.email,
       variant: args.variant,
       events,
-      version: args.version,
     };
+
     let report;
     switch (args.scenario) {
       case "check_ui":
-        report = await runCheckUiScenario(page, args.version, scenarioOpts);
+        report = await runCheckUiScenario(page, args.version!, baseOpts);
         break;
       case "check_works":
-        report = await runCheckWorksScenario(page, args.version, { ...scenarioOpts, decisions: args.decisions });
+        report = await runCheckWorksScenario(page, args.version!, { ...baseOpts, decisions: args.decisions, version: args.version! });
         break;
       case "check_already_purchased":
-        report = await runCheckAlreadyPurchasedScenario(page, args.version, scenarioOpts);
+        report = await runCheckAlreadyPurchasedScenario(page, args.version!, { ...baseOpts, version: args.version! });
         break;
       case "check_decline":
-        report = await runCheckDeclineScenario(page, args.version, scenarioOpts);
+        report = await runCheckDeclineScenario(page, args.version!, { ...baseOpts, version: args.version! });
+        break;
+      case "check_onboarding":
+        report = await runCheckOnboardingScenario(page, {
+          ...baseOpts,
+          onboardingVersion: args.onboardingVersion!,
+          decisionStrategy: args.onboardingStrategy,
+          maxSteps: args.maxSteps,
+        });
+        break;
+      case "check_unsubflow":
+        report = await runCheckUnsubFlowScenario(page, {
+          ...baseOpts,
+          strategy: args.unsubStrategy,
+          maxSteps: args.maxSteps,
+        });
+        break;
+      case "check_feature":
+        report = await runCheckFeatureScenario(page, {
+          ...baseOpts,
+          featureUrl: args.featureUrl!,
+          featureSpec: args.featureSpec,
+          mode: args.featureMode,
+          maxSteps: args.maxSteps,
+        });
         break;
     }
     persistReport(report);

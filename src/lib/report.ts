@@ -23,7 +23,10 @@ export function persistReport(report: RunReport): string {
 export function summarize(report: RunReport): string {
   const lines: string[] = [];
   lines.push(`run ${report.runId}  verdict=${report.verdict}`);
-  lines.push(`  upsell=${report.upsellVersion} variant=${report.variant} scenario=${report.scenario}`);
+  const targetLine = report.target
+    ? `target=${report.target}`
+    : `upsell=${report.upsellVersion}`;
+  lines.push(`  ${targetLine} variant=${report.variant} scenario=${report.scenario}`);
   lines.push(`  email=${report.syntheticEmail}`);
   lines.push(`  events captured: ${report.capturedEvents.map((e) => e.name).join(", ") || "(none)"}`);
   if (report.observations.length) {
@@ -36,9 +39,23 @@ export function summarize(report: RunReport): string {
       lines.push(`    p${o.index} ${flags} event=${amt} dom=[${dom}]${dec}`);
     }
   }
+  if (report.walkedSteps && report.walkedSteps.length) {
+    lines.push(`  walked steps: ${report.walkedSteps.length}`);
+    for (const s of report.walkedSteps.slice(0, 10)) {
+      const headPreview = s.headings[0] || s.title.slice(0, 30) || "?";
+      lines.push(`    step ${String(s.index).padStart(2, "0")} | ${headPreview} | ${s.decisionTaken.slice(0, 60)}`);
+    }
+    if (report.walkedSteps.length > 10) {
+      lines.push(`    ... ${report.walkedSteps.length - 10} more steps in report.json`);
+    }
+  }
   for (const c of report.checks) {
     const mark = c.verdict === "pass" ? "✓" : c.verdict === "fail" ? "✗" : "?";
     lines.push(`  ${mark} ${c.description}${c.details ? ` — ${c.details}` : ""}`);
+  }
+  if (report.notes && report.notes.length) {
+    lines.push(`  notes:`);
+    for (const n of report.notes) lines.push(`    - ${n.slice(0, 200)}`);
   }
   lines.push(`  artifacts: ${report.artifactsDir}`);
   return lines.join("\n");
